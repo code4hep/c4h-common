@@ -34,8 +34,8 @@ Sourcing the clone's `c4hset` script after the installed one (e.g. in
 ```bash
 c4hinit myarea --fork myuser
 cd myarea
-c4hbuild -j 8
 c4henv
+c4hbuild -j 8
 c4htest
 # edit sources in myarea/Code4hep, then
 c4hbuild -j 8
@@ -108,8 +108,11 @@ c4henv [--build-tree]
 
 sets up the run-time environment in the current shell: for the development area
 containing the current directory, or for the release outside of an area. It
-loads the installed packages with `spack load` and sources Stitched's
-`stitched_env.sh`. In an area, it also sets `C4H_AREA`, and `CMSSW_SEARCH_PATH`
+loads the release's packages with `spack load` and sources Stitched's
+`stitched_env.sh`. In an area, the area's own installations (of the developed
+packages and those depending on them) come first. They need not exist yet:
+before `c4hbuild`, the release's packages are used, and afterwards the area's,
+without running `c4henv` again. It also sets `C4H_AREA`, and `CMSSW_SEARCH_PATH`
 to the developed packages' sources (with `CMSSW_BASE` their common parent), so
 that `edm::FileInPath` parameters are found from any working directory.
 `--build-tree` additionally puts the build trees first, so that the freshly built

@@ -48,25 +48,36 @@ while IFS= read -r -d '' entry; do
     before[${entry%%=*}]=${entry#*=}
 done < <(env -0)
 
-# Prepends the existing directories among $2... to the path variable $1.
+# Prepends the directories $2... to the path variable $1.
 prepend() {
     local var=$1 dir
     shift
     for dir in "$@"; do
+        export "$var=$dir${!var:+:${!var}}"
+    done
+}
+
+# Prepends the existing directories among $2... to the path variable $1.
+prepend_existing() {
+    local var=$1 dir
+    shift
+    for dir in "$@"; do
         if [ -d "$dir" ]; then
-            export "$var=$dir${!var:+:${!var}}"
+            prepend "$var" "$dir"
         fi
     done
 }
 
 # Output of the setup scripts must not end up in the printed commands.
 {
+    packages=()
+    declare -A area_prefix=()
     if [ -n "$area" ]; then
-        env=$area
         mapfile -t packages < <(c4h_area_packages "$area")
-    else
-        env=$C4H_RELEASE_ENV
-        packages=()
+        # the developed packages and the packages depending on them
+        while read -r pkg dir; do
+            area_prefix[$pkg]=$dir
+        done < <(c4h_spack -e "$area" python "$lib/area_info.py")
     fi
     # code4hep, followed by the developed packages that depend on it
     loaded=(code4hep)
@@ -77,30 +88,39 @@ prepend() {
         esac
     done
 
+    # The environment is that of the release, which is always installed, with the
+    # area's own installations first. These need not exist yet: before c4hbuild,
+    # the release's packages are used, afterwards the area's, without running
+    # c4henv again.
+    env=$C4H_RELEASE_ENV
     declare -A prefix=()
     while read -r pkg dir; do
         prefix[$pkg]=$dir
-    done < <(c4h_spack -e "$env" find --format '{name} {prefix}' "${loaded[@]}" "${packages[@]}" 2>/dev/null)
-    for pkg in "${loaded[@]}" "${packages[@]}"; do
-        if [ -z "${prefix[$pkg]:-}" ]; then
-            echo "c4henv: $pkg is not installed in $env; run c4hbuild first" >&2
-            exit 1
-        fi
-    done
+    done < <(c4h_spack -e "$env" find --format '{name} {prefix}' "${loaded[@]}" stitched)
 
     . "$SPACK_ROOT/share/spack/setup-env.sh"
     # also applies the run environment of the dependencies (ROOT, podio, DD4hep, ...)
     eval "$(c4h_spack -e "$env" load --sh "${loaded[@]}")"
-    # Spack does not set up Stitched's run-time environment by itself.
-    . "$(c4h_spack -e "$env" location -i stitched)/bin/stitched_env.sh"
+    # Spack does not set up Stitched's run-time environment by itself. If the
+    # area builds Stitched, its script is used once it is installed.
+    stitched=${area_prefix[stitched]:-}
+    if [ ! -e "$stitched/bin/stitched_env.sh" ]; then
+        stitched=${prefix[stitched]}
+    fi
+    . "$stitched/bin/stitched_env.sh"
 
     for pkg in "${loaded[@]}"; do
-        prepend LD_LIBRARY_PATH "${prefix[$pkg]}/lib" "${prefix[$pkg]}/lib64"
-        prepend PYTHONPATH "${prefix[$pkg]}/python"
+        prepend_existing LD_LIBRARY_PATH "${prefix[$pkg]}/lib" "${prefix[$pkg]}/lib64"
+        prepend_existing PYTHONPATH "${prefix[$pkg]}/python"
     done
 
     if [ -n "$area" ]; then
         export C4H_AREA=$area
+        for pkg in "${!area_prefix[@]}"; do
+            prepend PATH "${area_prefix[$pkg]}/bin"
+            prepend LD_LIBRARY_PATH "${area_prefix[$pkg]}/lib" "${area_prefix[$pkg]}/lib64"
+            prepend PYTHONPATH "${area_prefix[$pkg]}/python"
+        done
         # edm::FileInPath parameters (e.g.
         # 'Code4hep/G4Application/test/simple-cms.gdml') are found in the
         # developed packages' sources. FileInPath only accepts files whose
@@ -123,8 +143,8 @@ prepend() {
             for pkg in "${packages[@]}"; do
                 build=$(readlink -f "$area/build/$pkg" || true)
                 if [ -n "$build" ]; then
-                    prepend LD_LIBRARY_PATH "$build/lib" "$build/lib64"
-                    prepend PYTHONPATH "$build/python"
+                    prepend_existing LD_LIBRARY_PATH "$build/lib" "$build/lib64"
+                    prepend_existing PYTHONPATH "$build/python"
                 fi
             done
         fi
