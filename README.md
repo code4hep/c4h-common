@@ -36,6 +36,7 @@ c4hinit myarea --fork myuser
 cd myarea
 c4henv
 c4hbuild -j 8
+# c4henv again, if developing Stitched
 c4htest
 # edit sources in myarea/Code4hep, then
 c4hbuild -j 8
@@ -122,6 +123,9 @@ libraries and plugins are used without installing them.
 `c4hruntime --sh|--csh`, which does the setup in bash and prints the resulting
 environment changes in the shell's syntax, as `cmsenv` does with
 `scram runtime`.
+
+If `Stitched` is being developed locally, then `c4henv` should be called again
+after `c4hbuild`, in order to load the local `stitched_env.sh`.
 
 ### c4htest
 
