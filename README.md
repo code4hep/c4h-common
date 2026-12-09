@@ -32,7 +32,7 @@ Sourcing the clone's `c4hset` script after the installed one (e.g. in
 ## Developing
 
 ```bash
-c4hinit myarea --pkg code4hep --fork myuser
+c4hinit myarea --fork myuser
 cd myarea
 c4hbuild -j 8
 c4henv
@@ -58,8 +58,12 @@ versions, so the release installation is used as a Spack upstream and only the
 developed packages and the packages depending on them are built in the area.
 The area is not built by `c4hinit`; use `c4hbuild`.
 
+Instead of re-concretizing the environment, `c4hinit` applies the develop
+entries to the concrete specs directly (`lib/apply_develop.py`), which gives the
+same result in about a second. Spack does this by itself from version 1.1 on.
+
 Packages are Spack package names (case-insensitive). Without `--pkg`, the area
-develops `code4hep` and `stitched`. Each package is cloned from the git
+develops `code4hep`. Each package is cloned from the git
 repository of its Spack recipe into `<area>/<repository name>`. Options after a
 `--pkg` apply to that package; options before the first `--pkg` apply to all
 packages:
@@ -76,12 +80,14 @@ packages:
 Examples:
 
 ```bash
-# Code4hep and Stitched from their code4hep repositories
+# Code4hep from its code4hep repository
 c4hinit area
 # only Code4hep, from my fork over SSH, on a feature branch; a colleague's fork as remote
 c4hinit area --ssh --pkg code4hep --fork myuser --branch my-feature --remote alice=alice
 # Code4hep from an existing checkout, Stitched from my fork
 c4hinit area --pkg code4hep --source ~/Code4hep --pkg stitched --fork myuser
+# Code4hep and Stitched, both from my forks
+c4hinit area --fork myuser --pkg code4hep --pkg stitched
 ```
 
 ### c4hbuild

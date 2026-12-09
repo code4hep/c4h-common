@@ -19,7 +19,7 @@ usage() {
     cat >&2 <<'EOF'
 usage: c4hinit <area> [options] [--pkg <package> [options]]...
 
-Packages are Spack package names (case-insensitive); default: code4hep stitched.
+Packages are Spack package names (case-insensitive); default: code4hep.
 Options apply to the preceding --pkg, or to all packages before the first --pkg:
   --fork <user>           clone <user>'s fork as origin; the package's own
                           repository becomes upstream
@@ -65,7 +65,7 @@ while [ $# -gt 0 ]; do
     esac
     shift 2
 done
-[ ${#pkgs[@]} -gt 0 ] || pkgs=(code4hep stitched)
+[ ${#pkgs[@]} -gt 0 ] || pkgs=(code4hep)
 
 # Prints the setting $1 for package $2, falling back to the default.
 setting() {
@@ -195,11 +195,13 @@ EOF
 for section in config upstreams develop; do
     c4h_spack -e "$area" config add -f "$area/.spack/$section.yaml"
 done
-# The develop entries only take effect when the environment is re-concretized.
-if ! c4h_spack -e "$area" concretize -f > "$area/.spack/concretize.log" 2>&1; then
-    cat "$area/.spack/concretize.log" >&2
-    exit 1
-fi
+# Applies the develop entries to the concrete specs, which is much faster than
+# re-concretizing the environment (see apply_develop.py).
+develop_args=()
+for pkg in "${pkgs[@]}"; do
+    develop_args+=("$pkg=${dir[$pkg]}")
+done
+c4h_spack -e "$area" python "$lib/apply_develop.py" "${develop_args[@]}" > /dev/null
 
 for pkg in "${pkgs[@]}"; do
     printf '%s\t%s\n' "$pkg" "${dir[$pkg]}"
