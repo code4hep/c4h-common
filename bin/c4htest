@@ -1,0 +1,37 @@
+#!/bin/bash
+# c4htest: run the tests of the developed packages of a development area (ctest
+# in their build trees), in the area's run-time environment.
+#
+# Works on the area containing $PWD, else on the one set up by c4henv.
+# Usage: c4htest [-p <package>]... [ctest options]
+#   -p <package>  test only this package (repeatable; default: all developed ones)
+set -uo pipefail
+
+lib=$(dirname "$(readlink -f "$0")")/../lib
+. "$lib/c4hlib.sh"
+
+area=$(c4h_current_area) || exit 1
+pkgs=()
+while [ "${1:-}" = -p ]; do
+    pkgs+=("${2,,}")
+    shift 2
+done
+[ ${#pkgs[@]} -gt 0 ] || mapfile -t pkgs < <(c4h_area_packages "$area")
+
+# The environment is only set up here if c4henv has not done it for this area.
+if [ "${C4H_AREA:-}" != "$area" ]; then
+    commands=$("$lib/../bin/c4hruntime" --sh --area "$area") || exit 1
+    eval "$commands"
+fi
+
+status=0
+for pkg in "${pkgs[@]}"; do
+    build=$area/build/$pkg
+    if [ ! -e "$build/CTestTestfile.cmake" ]; then
+        echo "c4htest: no CTest tests for $pkg (not built yet with c4hbuild, or not a CMake package)" >&2
+        status=1
+        continue
+    fi
+    ctest --test-dir "$build" --output-on-failure "$@" || status=1
+done
+exit $status

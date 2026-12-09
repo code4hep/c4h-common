@@ -1,0 +1,209 @@
+#!/bin/bash
+# c4hinit: create a development area on top of the installed release.
+#
+# The area is a Spack environment with the same configuration and lock file as
+# the release environment code4hep_env. The developed packages are built from
+# local sources (spack develop) under their release versions, so that the rest
+# of the release lock stays valid: the release installation is used as an
+# upstream, and only the developed packages and their dependents are installed
+# into the area. Apart from Spack's caches in $HOME, nothing is written outside
+# the area, so the release installation may be read-only.
+#
+# The area is not built here; run c4hbuild for that.
+set -euo pipefail
+
+lib=$(dirname "$(readlink -f "$0")")/../lib
+. "$lib/c4hlib.sh"
+
+usage() {
+    cat >&2 <<'EOF'
+usage: c4hinit <area> [options] [--pkg <package> [options]]...
+
+Packages are Spack package names (case-insensitive); default: code4hep stitched.
+Options apply to the preceding --pkg, or to all packages before the first --pkg:
+  --fork <user>           clone <user>'s fork as origin; the package's own
+                          repository becomes upstream
+  --branch <ref>          branch, tag or commit to check out
+                          (default: the repository's default branch)
+  --ssh                   use SSH (git@github.com:...) instead of HTTPS
+  --remote <name>=<user>  also add <user>'s fork as remote <name> (repeatable)
+  --repo <url>            clone <url> as origin instead of a GitHub repository
+  --source <path>         use an existing checkout instead of cloning
+                          (after --pkg only; excludes the options above)
+EOF
+    exit 1
+}
+
+[ $# -ge 1 ] || usage
+area=$1
+shift
+
+# Per-package settings, keyed by package; key _default holds the settings given
+# before the first --pkg.
+pkgs=()
+declare -A fork=() branch=() ssh=() remotes=() repo=() source=()
+key=_default
+while [ $# -gt 0 ]; do
+    case $1 in
+        --ssh) ssh[$key]=1; shift; continue ;;
+        --pkg | --fork | --branch | --remote | --repo | --source) [ $# -ge 2 ] || usage ;;
+        *) usage ;;
+    esac
+    case $1 in
+        --pkg)
+            key=${2,,}
+            pkgs+=("$key")
+            ;;
+        --fork) fork[$key]=$2 ;;
+        --branch) branch[$key]=$2 ;;
+        --remote) remotes[$key]+=" $2" ;;
+        --repo) repo[$key]=$2 ;;
+        --source)
+            [ "$key" != _default ] || usage
+            source[$key]=$(realpath "$2")
+            ;;
+    esac
+    shift 2
+done
+[ ${#pkgs[@]} -gt 0 ] || pkgs=(code4hep stitched)
+
+# Prints the setting $1 for package $2, falling back to the default.
+setting() {
+    local -n values=$1
+    echo "${values[$2]:-${values[_default]:-}}"
+}
+
+for pkg in "${pkgs[@]}"; do
+    if [ -n "${source[$pkg]:-}" ] &&
+        [ -n "${fork[$pkg]:-}${branch[$pkg]:-}${ssh[$pkg]:-}${remotes[$pkg]:-}${repo[$pkg]:-}" ]; then
+        usage
+    fi
+done
+
+if [ -e "$area" ]; then
+    echo "c4hinit: $area already exists" >&2
+    exit 1
+fi
+
+# With a bootstrap store in the user cache (see c4hlib.sh), clingo is installed
+# there on first use. Doing that outside of the area avoids a stray "$env"
+# directory, which Spack creates in the area when bootstrapping inside it.
+if [ ${#c4h_spack_args[@]} -gt 0 ]; then
+    c4h_spack bootstrap now > /dev/null
+fi
+
+release=$SPACK_ROOT/var/spack/environments/$C4H_RELEASE_ENV
+mkdir -p "$area/.spack"
+area=$(cd "$area" && pwd)
+cp "$release/spack.yaml" "$release/spack.lock" "$area/"
+chmod u+w "$area/spack.yaml" "$area/spack.lock"
+
+# Release version and git URL of each package
+declare -A version=() url=()
+info=$(c4h_spack -e "$area" python "$lib/release_info.py" "${pkgs[@]}")
+while read -r pkg ver git; do
+    version[$pkg]=$ver
+    url[$pkg]=$git
+done <<< "$info"
+
+# Prints the URL of GitHub repository $1 (owner/name) for package $2.
+github_url() {
+    if [ -n "$(setting ssh "$2")" ]; then
+        echo "git@github.com:$1.git"
+    else
+        echo "https://github.com/$1.git"
+    fi
+}
+
+# Clones package $1 into directory $2.
+clone() {
+    local pkg=$1 dir=$2 own fork_owner origin_url official remote ref
+    own=${url[$pkg]#https://github.com/}
+    own=${own%.git}
+    official=$(github_url "$own" "$pkg")
+    fork_owner=$(setting fork "$pkg")
+    if [ -n "$(setting repo "$pkg")" ]; then
+        origin_url=$(setting repo "$pkg")
+        git clone -q "$origin_url" "$dir"
+        if [ "$origin_url" != "$official" ]; then
+            git -C "$dir" remote add upstream "$official"
+            git -C "$dir" fetch -q upstream
+        fi
+    elif [ -n "$fork_owner" ]; then
+        git clone -q --origin upstream "$official" "$dir"
+        git -C "$dir" remote add origin "$(github_url "$fork_owner/${own#*/}" "$pkg")"
+        git -C "$dir" fetch -q origin
+    else
+        git clone -q "$official" "$dir"
+    fi
+    for remote in ${remotes[_default]:-} ${remotes[$pkg]:-}; do
+        git -C "$dir" remote add "${remote%%=*}" "$(github_url "${remote#*=}/${own#*/}" "$pkg")"
+    done
+    ref=$(setting branch "$pkg")
+    if [ -n "$ref" ]; then
+        # a branch of origin (the fork, if any), else of upstream, else a tag or commit
+        for remote in origin upstream; do
+            if git -C "$dir" show-ref -q --verify "refs/remotes/$remote/$ref"; then
+                git -C "$dir" checkout -q -B "$ref" "$remote/$ref"
+                return
+            fi
+        done
+        git -C "$dir" -c advice.detachedHead=false checkout -q "$ref"
+    fi
+}
+
+declare -A dir=()
+for pkg in "${pkgs[@]}"; do
+    if [ -n "${source[$pkg]:-}" ]; then
+        dir[$pkg]=${source[$pkg]}
+    else
+        if [ -z "${url[$pkg]}" ] && [ -z "$(setting repo "$pkg")" ]; then
+            echo "c4hinit: the recipe of $pkg has no git URL; use --repo or --source" >&2
+            exit 1
+        fi
+        repo_name=$(setting repo "$pkg")
+        repo_name=${repo_name:-${url[$pkg]}}
+        repo_name=${repo_name##*/}
+        dir[$pkg]=$area/${repo_name%.git}
+        clone "$pkg" "${dir[$pkg]}"
+    fi
+done
+
+# Area configuration, one file per configuration section
+cat > "$area/.spack/config.yaml" <<EOF
+config:
+  install_tree:
+    root: \$env/.spack/install
+  build_stage: [\$env/.spack/stage]
+  source_cache: \$env/.spack/cache
+  # keeps Spack's stage links out of the source trees
+  develop_stage_link: "$area/.spack/stage-{name}"
+EOF
+cat > "$area/.spack/upstreams.yaml" <<EOF
+upstreams:
+  release:
+    install_tree: $SPACK_ROOT/opt/spack
+EOF
+{
+    echo "develop:"
+    for pkg in "${pkgs[@]}"; do
+        echo "  $pkg:"
+        echo "    spec: $pkg@=${version[$pkg]}"
+        echo "    path: ${dir[$pkg]}"
+    done
+} > "$area/.spack/develop.yaml"
+for section in config upstreams develop; do
+    c4h_spack -e "$area" config add -f "$area/.spack/$section.yaml"
+done
+# The develop entries only take effect when the environment is re-concretized.
+if ! c4h_spack -e "$area" concretize -f > "$area/.spack/concretize.log" 2>&1; then
+    cat "$area/.spack/concretize.log" >&2
+    exit 1
+fi
+
+for pkg in "${pkgs[@]}"; do
+    printf '%s\t%s\n' "$pkg" "${dir[$pkg]}"
+done > "$area/.c4harea"
+
+echo "Development area $area created for: ${pkgs[*]}"
+echo "Next: cd $area; c4hbuild; c4henv; c4htest"

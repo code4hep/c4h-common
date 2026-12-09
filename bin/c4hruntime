@@ -1,0 +1,162 @@
+#!/bin/bash
+# c4hruntime: print the commands that set up the run-time environment of
+# Code4hep, for sh-compatible shells (--sh) or csh/tcsh (--csh). The c4henv
+# command of each shell evaluates this output, like cmsenv does with
+# "scram runtime -sh|-csh".
+#
+# The environment is set up here, in bash, for the given development area, the
+# area containing $PWD, or the release environment code4hep_env outside of an
+# area. The resulting changes of exported variables are then printed in the
+# requested syntax, so the setup logic exists only once for all shells.
+#
+# Real installation prefixes are loaded rather than the environment view: both
+# Stitched and Code4hep install lib/.edmplugincache, and a view keeps only one.
+# Stitched's PluginManager reads the plugin caches of the LD_LIBRARY_PATH
+# directories in order, and the first one that provides a plugin wins.
+#
+# Usage: c4hruntime --sh|--csh [--build-tree] [--area <area>]
+#   --build-tree  also put the area's build trees first, so that the freshly
+#                 built libraries and plugins are used instead of the installed ones
+set -eo pipefail
+
+lib=$(dirname "$(readlink -f "$0")")/../lib
+. "$lib/c4hlib.sh"
+
+usage() {
+    echo "usage: c4hruntime --sh|--csh [--build-tree] [--area <area>]" >&2
+    exit 1
+}
+
+case $1 in
+    --sh | --csh) syntax=$1 ;;
+    *) usage ;;
+esac
+shift
+build_tree=
+area=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --build-tree) build_tree=1; shift ;;
+        --area) [ $# -ge 2 ] || usage; area=$(readlink -f "$2"); shift 2 ;;
+        *) usage ;;
+    esac
+done
+area=${area:-$(c4h_find_area || true)}
+
+declare -A before=()
+while IFS= read -r -d '' entry; do
+    before[${entry%%=*}]=${entry#*=}
+done < <(env -0)
+
+# Prepends the existing directories among $2... to the path variable $1.
+prepend() {
+    local var=$1 dir
+    shift
+    for dir in "$@"; do
+        if [ -d "$dir" ]; then
+            export "$var=$dir${!var:+:${!var}}"
+        fi
+    done
+}
+
+# Output of the setup scripts must not end up in the printed commands.
+{
+    if [ -n "$area" ]; then
+        env=$area
+        mapfile -t packages < <(c4h_area_packages "$area")
+    else
+        env=$C4H_RELEASE_ENV
+        packages=()
+    fi
+    # code4hep, followed by the developed packages that depend on it
+    loaded=(code4hep)
+    for pkg in "${packages[@]}"; do
+        case $pkg in
+            code4hep | stitched) ;;
+            *) loaded+=("$pkg") ;;
+        esac
+    done
+
+    declare -A prefix=()
+    while read -r pkg dir; do
+        prefix[$pkg]=$dir
+    done < <(c4h_spack -e "$env" find --format '{name} {prefix}' "${loaded[@]}" "${packages[@]}" 2>/dev/null)
+    for pkg in "${loaded[@]}" "${packages[@]}"; do
+        if [ -z "${prefix[$pkg]:-}" ]; then
+            echo "c4henv: $pkg is not installed in $env; run c4hbuild first" >&2
+            exit 1
+        fi
+    done
+
+    . "$SPACK_ROOT/share/spack/setup-env.sh"
+    # also applies the run environment of the dependencies (ROOT, podio, DD4hep, ...)
+    eval "$(c4h_spack -e "$env" load --sh "${loaded[@]}")"
+    # Spack does not set up Stitched's run-time environment by itself.
+    . "$(c4h_spack -e "$env" location -i stitched)/bin/stitched_env.sh"
+
+    for pkg in "${loaded[@]}"; do
+        prepend LD_LIBRARY_PATH "${prefix[$pkg]}/lib" "${prefix[$pkg]}/lib64"
+        prepend PYTHONPATH "${prefix[$pkg]}/python"
+    done
+
+    if [ -n "$area" ]; then
+        export C4H_AREA=$area
+        # edm::FileInPath parameters (e.g.
+        # 'Code4hep/G4Application/test/simple-cms.gdml') are found in the
+        # developed packages' sources. FileInPath only accepts files whose
+        # search path entry lies below CMSSW_BASE, which is therefore set to the
+        # sources' common parent directory.
+        search_path=
+        base=
+        while read -r source_dir; do
+            source_dir=$(readlink -f "$source_dir")
+            search_path=${search_path:+$search_path:}$source_dir
+            base=${base:-${source_dir%/*}}
+            while [[ $source_dir/ != "$base"/* ]]; do
+                base=${base%/*}
+            done
+        done < <(c4h_area_sources "$area")
+        export CMSSW_SEARCH_PATH=$search_path
+        export CMSSW_BASE=${base:-/}
+
+        if [ -n "$build_tree" ]; then
+            for pkg in "${packages[@]}"; do
+                build=$(readlink -f "$area/build/$pkg" || true)
+                if [ -n "$build" ]; then
+                    prepend LD_LIBRARY_PATH "$build/lib" "$build/lib64"
+                    prepend PYTHONPATH "$build/python"
+                fi
+            done
+        fi
+    elif [ -n "${C4H_AREA:-}" ]; then
+        # leaving an area
+        unset C4H_AREA CMSSW_SEARCH_PATH CMSSW_BASE
+    fi
+} >&2
+
+declare -A after=()
+while IFS= read -r -d '' entry; do
+    after[${entry%%=*}]=${entry#*=}
+done < <(env -0)
+
+# Single-quoted values; csh also expands "!" inside single quotes.
+quote() {
+    local value=${1//\'/\'\\\'\'}
+    [ "$syntax" = --sh ] || value=${value//!/\\!}
+    printf "'%s'" "$value"
+}
+
+for name in "${!before[@]}" "${!after[@]}"; do
+    case $name in
+        _ | BASH_FUNC_*) continue ;;
+    esac
+    if [ -z "${after[$name]+set}" ]; then
+        if [ "$syntax" = --sh ]; then echo "unset $name;"; else echo "unsetenv $name;"; fi
+    elif [ -z "${before[$name]+set}" ] || [ "${before[$name]}" != "${after[$name]}" ]; then
+        if [ "$syntax" = --sh ]; then
+            echo "export $name=$(quote "${after[$name]}");"
+        else
+            echo "setenv $name $(quote "${after[$name]}");"
+        fi
+    fi
+done | sort -u

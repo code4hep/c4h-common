@@ -1,0 +1,24 @@
+#!/bin/bash
+# c4hbuild: build and install the developed packages of a development area
+# (spack install). Spack keeps their build trees, so rebuilds are incremental.
+#
+# Works on the area containing $PWD, else on the one set up by c4henv.
+# Usage: c4hbuild [spack install options, e.g. -j N]
+set -euo pipefail
+
+lib=$(dirname "$(readlink -f "$0")")/../lib
+. "$lib/c4hlib.sh"
+
+area=$(c4h_current_area)
+c4h_spack -e "$area" install --fail-fast --show-log-on-error "$@"
+
+# <area>/build/<package> links to the CMake build trees (used by c4htest and
+# c4henv --build-tree).
+mkdir -p "$area/build"
+while read -r pkg; do
+    ln -sfn "$(c4h_spack -e "$area" location -b "$pkg")" "$area/build/$pkg"
+done < <(c4h_area_packages "$area")
+
+if [ "${C4H_AREA:-}" != "$area" ]; then
+    echo "To use the area: cd $area; c4henv"
+fi

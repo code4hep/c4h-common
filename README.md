@@ -1,0 +1,132 @@
+# c4h-common
+
+Commands for developing Code4hep and related packages on top of an installed
+Code4hep release (the `c4h-full` container image built by
+[c4h-dist](https://github.com/code4hep/c4h-dist)), analogous to `cmsrel`,
+`cmsenv` and `scram b`:
+
+| Command | Purpose |
+|---|---|
+| `c4hinit <area> ...` | create a development area |
+| `c4hbuild [...]` | build and install the area's packages (`spack install`) |
+| `c4henv [--build-tree]` | set up the run-time environment in the current shell |
+| `c4htest [...]` | run the tests of the area's packages (`ctest`) |
+
+## Setup
+
+The release images contain these commands; login shells (bash and tcsh) set them
+up automatically.
+
+The commands do not depend on the image version, so a local clone can be used
+instead of the installed copy, e.g. to get changes before they reach a new image:
+
+```bash
+git clone https://github.com/code4hep/c4h-common.git
+. c4h-common/c4hset.sh                             # bash
+source c4h-common/c4hset.csh $PWD/c4h-common       # tcsh
+```
+
+Sourcing the clone's `c4hset` script after the installed one (e.g. in
+`~/.bashrc` or `~/.tcshrc`) puts its commands first on `PATH`.
+
+## Developing
+
+```bash
+c4hinit myarea --pkg code4hep --fork myuser
+cd myarea
+c4hbuild -j 8
+c4henv
+c4htest
+# edit sources in myarea/Code4hep, then
+c4hbuild -j 8
+c4htest
+```
+
+After `c4henv`, `c4hbuild` and `c4htest` work from any directory: they use the
+area containing the current directory, or else the one set up by `c4henv`.
+
+### c4hinit
+
+```
+c4hinit <area> [options] [--pkg <package> [options]]...
+```
+
+creates a development area, a Spack environment with the same configuration and
+lock file as the release environment `code4hep_env`, in which the given packages
+are built from local sources (`spack develop`). They keep their release
+versions, so the release installation is used as a Spack upstream and only the
+developed packages and the packages depending on them are built in the area.
+The area is not built by `c4hinit`; use `c4hbuild`.
+
+Packages are Spack package names (case-insensitive). Without `--pkg`, the area
+develops `code4hep` and `stitched`. Each package is cloned from the git
+repository of its Spack recipe into `<area>/<repository name>`. Options after a
+`--pkg` apply to that package; options before the first `--pkg` apply to all
+packages:
+
+| Option | Meaning |
+|---|---|
+| `--fork <user>` | clone `<user>`'s fork as `origin`; the package's own repository becomes `upstream` |
+| `--branch <ref>` | branch, tag or commit to check out (a branch of the fork, if any, else of `upstream`); default: the default branch |
+| `--ssh` | use SSH (`git@github.com:...`) instead of HTTPS |
+| `--remote <name>=<user>` | also add `<user>`'s fork as remote `<name>` (repeatable) |
+| `--repo <url>` | clone `<url>` as `origin` instead of a GitHub repository |
+| `--source <path>` | use an existing checkout instead of cloning (after `--pkg` only, without the options above) |
+
+Examples:
+
+```bash
+# Code4hep and Stitched from their code4hep repositories
+c4hinit area
+# only Code4hep, from my fork over SSH, on a feature branch; a colleague's fork as remote
+c4hinit area --ssh --pkg code4hep --fork myuser --branch my-feature --remote alice=alice
+# Code4hep from an existing checkout, Stitched from my fork
+c4hinit area --pkg code4hep --source ~/Code4hep --pkg stitched --fork myuser
+```
+
+### c4hbuild
+
+```
+c4hbuild [spack install options, e.g. -j N]
+```
+
+runs `spack install` in the area. Spack keeps the build trees of developed
+packages, so rebuilds after editing are incremental. `<area>/build/<package>`
+links to each package's build tree.
+
+### c4henv
+
+```
+c4henv [--build-tree]
+```
+
+sets up the run-time environment in the current shell: for the development area
+containing the current directory, or for the release outside of an area. It
+loads the installed packages with `spack load` and sources Stitched's
+`stitched_env.sh`. In an area, it also sets `C4H_AREA`, and `CMSSW_SEARCH_PATH`
+to the developed packages' sources (with `CMSSW_BASE` their common parent), so
+that `edm::FileInPath` parameters are found from any working directory.
+`--build-tree` additionally puts the build trees first, so that the freshly built
+libraries and plugins are used without installing them.
+
+`c4henv` is a shell function (bash) or alias (tcsh) evaluating the output of
+`c4hruntime --sh|--csh`, which does the setup in bash and prints the resulting
+environment changes in the shell's syntax, as `cmsenv` does with
+`scram runtime`.
+
+### c4htest
+
+```
+c4htest [-p <package>]... [ctest options]
+```
+
+runs `ctest --output-on-failure` in the build trees of the area's developed
+packages (or only of those given with `-p`), in the area's run-time environment.
+
+## Read-only releases
+
+Apart from Spack's caches in `$HOME/.spack`, nothing is written outside the
+area, so the release installation may be read-only (e.g. on CVMFS). Spack also
+needs a writable bootstrap store for concretizing and installing; if the
+release's store is not writable, the commands use one in `$HOME/.spack`
+automatically.
