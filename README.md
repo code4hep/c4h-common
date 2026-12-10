@@ -71,7 +71,9 @@ same result in about a second. Spack does this by itself from version 1.1 on.
 
 Packages are Spack package names (case-insensitive). Without `--pkg`, the area
 develops `code4hep`. Each package is cloned from the git
-repository of its Spack recipe into `<area>/<repository name>`. Options after a
+repository of its Spack recipe into `<area>/<repository name>`. If the checkout
+contains a `.git-blame-ignore-revs` file, `git blame` is configured to skip the
+commits listed there (e.g. mass reformatting), as GitHub does. Options after a
 `--pkg` apply to that package; options before the first `--pkg` apply to all
 packages:
 
