@@ -60,3 +60,67 @@ c4h_area_packages() {
 c4h_area_sources() {
     cut -f2 "$1/.c4harea"
 }
+
+# Prints the source directory of developed package $2 of area $1; fails if the
+# area does not develop it.
+c4h_package_source() {
+    awk -F'\t' -v pkg="$2" '$1 == pkg {print $2; found = 1} END {exit !found}' "$1/.c4harea"
+}
+
+# Parses the options of c4hformat and c4htidy into c4h_check, c4h_all, c4h_base
+# and c4h_lint_pkgs (default: the developed packages of area $1); fails on
+# invalid options.
+# shellcheck disable=SC2034  # the variables are used by the commands
+c4h_lint_options() {
+    local area=$1
+    shift
+    c4h_check=
+    c4h_all=
+    c4h_base=
+    c4h_lint_pkgs=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --check) c4h_check=1; shift ;;
+            --all) c4h_all=1; shift ;;
+            --base) [ $# -ge 2 ] || return 1; c4h_base=$2; shift 2 ;;
+            -p) [ $# -ge 2 ] || return 1; c4h_lint_pkgs+=("${2,,}"); shift 2 ;;
+            *) return 1 ;;
+        esac
+    done
+    [ -z "$c4h_all" ] || [ -z "$c4h_base" ] || return 1
+    if [ ${#c4h_lint_pkgs[@]} -eq 0 ]; then
+        mapfile -t c4h_lint_pkgs < <(c4h_area_packages "$area")
+    fi
+}
+
+# Prints the C++ files to process in the git repository $1, relative to it,
+# whose names match the extended regular expression $2: all tracked files with
+# --all, else the files that differ from the merge base with the base branch
+# (committed, uncommitted and untracked). The base branch is --base, else the
+# default branch of the package's own repository: remote upstream if there is
+# one (clones of a fork), else origin.
+c4h_lint_files() {
+    local src=$1 pattern=$2 base=$c4h_base remote merge_base=
+    if [ -z "$c4h_all" ]; then
+        if [ -z "$base" ]; then
+            remote=origin
+            if git -C "$src" remote get-url upstream > /dev/null 2>&1; then
+                remote=upstream
+            fi
+            base=$(git -C "$src" symbolic-ref -q --short "refs/remotes/$remote/HEAD" || echo "$remote/main")
+        fi
+        if ! merge_base=$(git -C "$src" merge-base HEAD "$base" 2> /dev/null); then
+            echo "${0##*/}: no common history with $base in $src; fetch it, or use --base or --all" >&2
+            return 1
+        fi
+        echo "${0##*/}: files changed relative to $base in $src" >&2
+    fi
+    {
+        if [ -n "$merge_base" ]; then
+            git -C "$src" diff --name-only --diff-filter=d "$merge_base"
+            git -C "$src" ls-files --others --exclude-standard
+        else
+            git -C "$src" ls-files
+        fi
+    } | { grep -E "$pattern" || true; } | sort -u
+}
