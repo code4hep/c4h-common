@@ -11,6 +11,8 @@ Code4hep release (the `c4h-full` container image built by
 | `c4hbuild [...]` | build and install the area's packages (`spack install`) |
 | `c4henv [--build-tree]` | set up the run-time environment in the current shell |
 | `c4htest [...]` | run the tests of the area's packages (`ctest`) |
+| `c4hformat [...]` | format the changed C++ files with `clang-format` |
+| `c4htidy [...]` | apply `clang-tidy` fixes to the changed C++ files |
 
 ## Setup
 
@@ -41,10 +43,14 @@ c4htest
 # edit sources in myarea/Code4hep, then
 c4hbuild -j 8
 c4htest
+# before committing
+c4hformat
+c4htidy
 ```
 
-After `c4henv`, `c4hbuild` and `c4htest` work from any directory: they use the
-area containing the current directory, or else the one set up by `c4henv`.
+After `c4henv`, `c4hbuild`, `c4htest`, `c4hformat` and `c4htidy` work from any
+directory: they use the area containing the current directory, or else the one
+set up by `c4henv`.
 
 ### c4hinit
 
@@ -65,7 +71,9 @@ same result in about a second. Spack does this by itself from version 1.1 on.
 
 Packages are Spack package names (case-insensitive). Without `--pkg`, the area
 develops `code4hep`. Each package is cloned from the git
-repository of its Spack recipe into `<area>/<repository name>`. Options after a
+repository of its Spack recipe into `<area>/<repository name>`. If the checkout
+contains a `.git-blame-ignore-revs` file, `git blame` is configured to skip the
+commits listed there (e.g. mass reformatting), as GitHub does. Options after a
 `--pkg` apply to that package; options before the first `--pkg` apply to all
 packages:
 
@@ -135,6 +143,33 @@ c4htest [-p <package>]... [ctest options]
 
 runs `ctest --output-on-failure` in the build trees of the area's developed
 packages (or only of those given with `-p`), in the area's run-time environment.
+
+### c4hformat and c4htidy
+
+```
+c4hformat [--check] [--all | --base <ref>] [-p <package>]...
+c4htidy [--check] [--all | --base <ref>] [-p <package>]...
+```
+
+format the C++ files of the area's developed packages with `clang-format`, or
+apply the fixes of `clang-tidy` to them, using each package's `.clang-format` or
+`.clang-tidy` (packages without one are skipped). `c4htidy` uses the
+`compile_commands.json` of the build tree, so the area must have been built with
+`c4hbuild`; it processes source files, and header files as part of the source
+files including them if the `HeaderFilterRegex` of `.clang-tidy` selects them.
+
+By default, only the files that differ from the merge base with the package's
+base branch are processed, including uncommitted and untracked files. The base
+branch is the default branch of the package's own repository: of remote
+`upstream` if there is one (clones of a fork), else of `origin`. Fetch it to
+compare to its latest state.
+
+| Option | Meaning |
+|---|---|
+| `--check` | only check, without changing files: fail if a file needs formatting, or on any `clang-tidy` warning |
+| `--all` | process all tracked files, e.g. after changing `.clang-format` or `.clang-tidy` |
+| `--base <ref>` | compare to `<ref>` instead of the base branch |
+| `-p <package>` | only this package (repeatable; default: all developed packages) |
 
 ## Read-only releases
 

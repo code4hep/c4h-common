@@ -166,6 +166,11 @@ for pkg in "${pkgs[@]}"; do
         repo_name=${repo_name##*/}
         dir[$pkg]=$area/${repo_name%.git}
         clone "$pkg" "${dir[$pkg]}"
+        # git blame skips the listed commits (e.g. mass reformatting), as GitHub
+        # does. It fails if the configured file does not exist.
+        if [ -e "${dir[$pkg]}/.git-blame-ignore-revs" ]; then
+            git -C "${dir[$pkg]}" config blame.ignoreRevsFile .git-blame-ignore-revs
+        fi
     fi
 done
 

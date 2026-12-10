@@ -1,0 +1,52 @@
+#!/bin/bash
+# c4hformat: format the C++ files of the developed packages of a development
+# area with clang-format, using each package's .clang-format (packages without
+# one are skipped).
+#
+# By default, only the files that differ from the package's base branch are
+# processed (see c4h_lint_files in c4hlib.sh). Works on the area containing
+# $PWD, else on the one set up by c4henv.
+#
+# Usage: c4hformat [--check] [--all | --base <ref>] [-p <package>]...
+#   --check       only check: fail if any file needs formatting, without changing it
+#   --all         all tracked files, e.g. after changing .clang-format
+#   --base <ref>  compare to <ref> instead of the default branch of the package's
+#                 own repository
+#   -p <package>  only this package (repeatable; default: all developed ones)
+set -uo pipefail
+
+lib=$(dirname "$(readlink -f "$0")")/../lib
+. "$lib/c4hlib.sh"
+
+area=$(c4h_current_area) || exit 1
+if ! c4h_lint_options "$area" "$@"; then
+    echo "usage: c4hformat [--check] [--all | --base <ref>] [-p <package>]..." >&2
+    exit 1
+fi
+
+status=0
+for pkg in "${c4h_lint_pkgs[@]}"; do
+    if ! src=$(c4h_package_source "$area" "$pkg"); then
+        echo "c4hformat: $area does not develop $pkg" >&2
+        status=1
+        continue
+    fi
+    if [ ! -e "$src/.clang-format" ]; then
+        echo "c4hformat: $pkg has no .clang-format; skipped"
+        continue
+    fi
+    if ! files=$(c4h_lint_files "$src" '\.(cc|cpp|cxx|h|hpp)$'); then
+        status=1
+        continue
+    fi
+    mapfile -t files <<< "$files"
+    [ -n "${files[0]}" ] || files=()
+    echo "c4hformat: $pkg: ${#files[@]} files"
+    [ ${#files[@]} -gt 0 ] || continue
+    if [ -n "$c4h_check" ]; then
+        (cd "$src" && clang-format --dry-run --Werror "${files[@]}") || status=1
+    else
+        (cd "$src" && clang-format -i "${files[@]}") || status=1
+    fi
+done
+exit $status
