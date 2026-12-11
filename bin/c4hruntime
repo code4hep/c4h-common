@@ -22,23 +22,38 @@ set -eo pipefail
 lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
+# Printed on stderr also for --help: c4henv evaluates the standard output.
 usage() {
-    echo "usage: c4hruntime --sh|--csh [--build-tree] [--area <area>]" >&2
-    exit 1
+    cat >&2 <<'EOF'
+usage: c4henv [--build-tree]
+       (c4hruntime --sh|--csh [--build-tree] [--area <area>])
+
+Sets up the run-time environment of the development area containing the current
+directory, or of the release outside of an area: the release's packages, with
+the area's own installations first. These need not exist yet: before c4hbuild,
+the release's packages are used, afterwards the area's, without running c4henv
+again. In an area, it also sets C4H_AREA, and CMSSW_SEARCH_PATH to the developed
+packages' sources (with CMSSW_BASE their common parent).
+
+  --build-tree  also put the area's build trees first, so that the freshly built
+                libraries and plugins are used without installing them
+EOF
+    exit "${1:-0}"
 }
 
 case $1 in
     --sh | --csh) syntax=$1 ;;
-    *) usage ;;
+    *) usage 1 ;;
 esac
 shift
 build_tree=
 area=
 while [ $# -gt 0 ]; do
     case $1 in
+        -h | --help) usage ;;
         --build-tree) build_tree=1; shift ;;
-        --area) [ $# -ge 2 ] || usage; area=$(readlink -f "$2"); shift 2 ;;
-        *) usage ;;
+        --area) [ $# -ge 2 ] || usage 1; area=$(readlink -f "$2"); shift 2 ;;
+        *) usage 1 ;;
     esac
 done
 area=${area:-$(c4h_find_area || true)}
@@ -74,10 +89,12 @@ prepend_existing() {
     declare -A area_prefix=()
     if [ -n "$area" ]; then
         mapfile -t packages < <(c4h_area_packages "$area")
-        # the developed packages and the packages depending on them
+        # the area's own installations: the developed packages, those with a
+        # changed build type, and the packages depending on them
         while read -r pkg dir; do
             area_prefix[$pkg]=$dir
-        done < <(c4h_spack -e "$area" python "$lib/area_info.py")
+        done < <(c4h_spack -e "$area" python "$lib/area_info.py" \
+            "$SPACK_ROOT/var/spack/environments/$C4H_RELEASE_ENV")
     fi
     # code4hep, followed by the developed packages that depend on it
     loaded=(code4hep)

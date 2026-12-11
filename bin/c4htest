@@ -1,21 +1,57 @@
 #!/bin/bash
 # c4htest: run the tests of the developed packages of a development area (ctest
 # in their build trees), in the area's run-time environment.
-#
-# Works on the area containing $PWD, else on the one set up by c4henv.
-# Usage: c4htest [-p <package>]... [ctest options]
-#   -p <package>  test only this package (repeatable; default: all developed ones)
 set -uo pipefail
 
 lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
-area=$(c4h_current_area) || exit 1
+usage() {
+    cat <<'EOF'
+usage: c4htest [-p <package>]... [-s <subpackage>]... [<ctest options>]
+
+Runs the tests of the developed packages of the development area containing the
+current directory (else of the one set up by c4henv), with ctest in their build
+trees and in the area's run-time environment.
+
+  -p <package>      only the tests of this developed package (e.g. code4hep,
+                    stitched; repeatable; default: all developed packages)
+  -s <subpackage>   only the tests of this subpackage, given as in the source
+                    tree (e.g. Code4hep/IO; repeatable). Selects the tests by
+                    their ctest labels, which c4h_add_test sets to the test's
+                    directory without its first component (e.g. IO/test).
+  <ctest options>   passed on to ctest, e.g. -R <regex> or -j 4
+EOF
+    exit "${1:-0}"
+}
+
 pkgs=()
-while [ "${1:-}" = -p ]; do
-    pkgs+=("${2,,}")
+labels=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h | --help) usage ;;
+        -p | -s) [ $# -ge 2 ] || usage 1 >&2 ;;
+        *) break ;;
+    esac
+    case $1 in
+        -p) pkgs+=("${2,,}") ;;
+        -s)
+            subpackage=${2%/}
+            # without the first component (e.g. Code4hep/IO -> IO), like the labels
+            [[ $subpackage != */* ]] || subpackage=${subpackage#*/}
+            labels+=("$subpackage")
+            ;;
+    esac
     shift 2
 done
+ctest_args=("$@")
+if [ ${#labels[@]} -gt 0 ]; then
+    # the subpackages and their subdirectories
+    pattern=$(IFS='|'; echo "${labels[*]}")
+    ctest_args=(-L "^($pattern)(/|$)" "${ctest_args[@]}")
+fi
+
+area=$(c4h_current_area) || exit 1
 [ ${#pkgs[@]} -gt 0 ] || mapfile -t pkgs < <(c4h_area_packages "$area")
 
 # The environment is only set up here if c4henv has not done it for this area.
@@ -32,6 +68,6 @@ for pkg in "${pkgs[@]}"; do
         status=1
         continue
     fi
-    ctest --test-dir "$build" --output-on-failure "$@" || status=1
+    ctest --test-dir "$build" --output-on-failure "${ctest_args[@]}" || status=1
 done
 exit $status

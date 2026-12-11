@@ -1,31 +1,42 @@
 #!/bin/bash
 # c4htidy: apply the clang-tidy fixes to the C++ source files of the developed
-# packages of a development area, using each package's .clang-tidy (packages
-# without one are skipped) and the compile_commands.json of its build tree (so
-# the area must have been built with c4hbuild).
-#
-# By default, only the files that differ from the package's base branch are
-# processed (see c4h_lint_files in c4hlib.sh). Header files are checked as part
-# of the source files that include them, if the HeaderFilterRegex of .clang-tidy
-# selects them. Works on the area containing $PWD, else on the one set up by
-# c4henv.
-#
-# Usage: c4htidy [--check] [--all | --base <ref>] [-p <package>]...
-#   --check       only check: fail on any clang-tidy warning, without fixing it
-#   --all         all tracked files, e.g. after changing .clang-tidy
-#   --base <ref>  compare to <ref> instead of the default branch of the package's
-#                 own repository
-#   -p <package>  only this package (repeatable; default: all developed ones)
+# packages of a development area.
 set -uo pipefail
 
 lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
+usage() {
+    cat <<'EOF'
+usage: c4htidy [--check] [--all | --base <ref>] [-p <package>]...
+
+Applies the clang-tidy fixes to the C++ source files of the developed packages
+of the development area containing the current directory (else of the one set
+up by c4henv), using each package's .clang-tidy (packages without one are
+skipped) and the compile_commands.json of its build tree, so the area must have
+been built with c4hbuild. Header files are checked as part of the source files
+including them, if the HeaderFilterRegex of .clang-tidy selects them.
+
+By default, only the files that differ from the merge base with the package's
+base branch are processed, including uncommitted and untracked files. The base
+branch is the default branch of remote upstream, if there is one (clones of a
+fork), else of origin; fetch it to compare to its latest state.
+
+  --check       only check, without changing files: fail on any clang-tidy warning
+  --all         all tracked files, e.g. after changing .clang-tidy
+  --base <ref>  compare to <ref> instead of the base branch
+  -p <package>  only this developed package (repeatable; default: all)
+EOF
+    exit "${1:-0}"
+}
+
+for arg in "$@"; do
+    case $arg in
+        -h | --help) usage ;;
+    esac
+done
 area=$(c4h_current_area) || exit 1
-if ! c4h_lint_options "$area" "$@"; then
-    echo "usage: c4htidy [--check] [--all | --base <ref>] [-p <package>]..." >&2
-    exit 1
-fi
+c4h_lint_options "$area" "$@" || usage 1 >&2
 
 status=0
 for pkg in "${c4h_lint_pkgs[@]}"; do
