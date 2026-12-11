@@ -1,28 +1,40 @@
 #!/bin/bash
 # c4hformat: format the C++ files of the developed packages of a development
-# area with clang-format, using each package's .clang-format (packages without
-# one are skipped).
-#
-# By default, only the files that differ from the package's base branch are
-# processed (see c4h_lint_files in c4hlib.sh). Works on the area containing
-# $PWD, else on the one set up by c4henv.
-#
-# Usage: c4hformat [--check] [--all | --base <ref>] [-p <package>]...
-#   --check       only check: fail if any file needs formatting, without changing it
-#   --all         all tracked files, e.g. after changing .clang-format
-#   --base <ref>  compare to <ref> instead of the default branch of the package's
-#                 own repository
-#   -p <package>  only this package (repeatable; default: all developed ones)
+# area with clang-format.
 set -uo pipefail
 
 lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
+usage() {
+    cat <<'EOF'
+usage: c4hformat [--check] [--all | --base <ref>] [-p <package>]...
+
+Formats the C++ files of the developed packages of the development area
+containing the current directory (else of the one set up by c4henv) with
+clang-format, using each package's .clang-format (packages without one are
+skipped).
+
+By default, only the files that differ from the merge base with the package's
+base branch are processed, including uncommitted and untracked files. The base
+branch is the default branch of remote upstream, if there is one (clones of a
+fork), else of origin; fetch it to compare to its latest state.
+
+  --check       only check, without changing files: fail if a file needs formatting
+  --all         all tracked files, e.g. after changing .clang-format
+  --base <ref>  compare to <ref> instead of the base branch
+  -p <package>  only this developed package (repeatable; default: all)
+EOF
+    exit "${1:-0}"
+}
+
+for arg in "$@"; do
+    case $arg in
+        -h | --help) usage ;;
+    esac
+done
 area=$(c4h_current_area) || exit 1
-if ! c4h_lint_options "$area" "$@"; then
-    echo "usage: c4hformat [--check] [--all | --base <ref>] [-p <package>]..." >&2
-    exit 1
-fi
+c4h_lint_options "$area" "$@" || usage 1 >&2
 
 status=0
 for pkg in "${c4h_lint_pkgs[@]}"; do

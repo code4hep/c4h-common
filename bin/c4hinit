@@ -16,38 +16,77 @@ lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
 usage() {
-    cat >&2 <<'EOF'
-usage: c4hinit <area> [options] [--pkg <package> [options]]...
+    cat <<'EOF'
+usage: c4hinit <area> [<options>] [--pkg <package> [<options>]]...
 
-Packages are Spack package names (case-insensitive); default: code4hep.
-Options apply to the preceding --pkg, or to all packages before the first --pkg:
-  --fork <user>           clone <user>'s fork as origin; the package's own
-                          repository becomes upstream
-  --branch <ref>          branch, tag or commit to check out
-                          (default: the repository's default branch)
+Creates the development area <area>, in which packages of the release are built
+from local sources (by c4hbuild), and everything else is used from the release.
+
+Packages to develop:
+  --pkg <package>   a Spack package name (case-insensitive), e.g. code4hep or
+                    stitched; repeat it to develop several packages:
+                      c4hinit area --pkg code4hep --pkg stitched
+                    Default: code4hep only.
+
+Options given after a --pkg apply to that package; options given before the
+first --pkg apply to all packages:
+  --fork <user>[/<repo>]  clone <user>'s fork (named <repo>, if different from
+                          the package's repository) as remote origin; the
+                          package's own repository becomes remote upstream.
+                          Default: the GitHub user from git config (see below)
+  --upstream-only         do not use a fork: clone only the package's repository
+  --branch <ref>          branch, tag or commit to check out: a branch of the
+                          fork, else of upstream (default: the default branch)
   --ssh                   use SSH (git@github.com:...) instead of HTTPS
-  --remote <name>=<user>  also add <user>'s fork as remote <name> (repeatable)
+  --remote <name>=<user>[/<repo>]
+                          also add <user>'s fork as remote <name> (repeatable)
   --repo <url>            clone <url> as origin instead of a GitHub repository
-  --source <path>         use an existing checkout instead of cloning
-                          (after --pkg only; excludes the options above)
+  --source <path>         use an existing checkout instead of cloning (after a
+                          --pkg only; cannot be combined with the options above
+                          or below)
+  --format-hook           install a git pre-commit hook that runs c4hformat
+  --tidy-hook             install a git pre-commit hook that runs c4htidy
+
+Settings from git config (e.g. git config --global c4h.formatHook true):
+  user.github, github.user or c4h.githubUser (the first one set)
+                          GitHub user whose forks are used by default; without
+                          a fork of a package, its repository is used alone
+  c4h.formatHook, c4h.tidyHook
+                          install the pre-commit hooks by default (true/false)
+
+Examples:
+  c4hinit area                                   # code4hep, from your fork
+  c4hinit area --branch my-feature --ssh
+  c4hinit area --pkg code4hep --fork alice/Code4hep-alice --pkg stitched
+  c4hinit area --pkg code4hep --source ~/Code4hep
+
+Next steps: cd <area>; c4henv; c4hbuild; c4htest
 EOF
-    exit 1
+    exit "${1:-0}"
 }
 
-[ $# -ge 1 ] || usage
+[ $# -ge 1 ] || usage 1 >&2
+case $1 in
+    -h | --help) usage ;;
+esac
 area=$1
 shift
 
 # Per-package settings, keyed by package; key _default holds the settings given
 # before the first --pkg.
 pkgs=()
-declare -A fork=() branch=() ssh=() remotes=() repo=() source=()
+declare -A fork=() upstream_only=() branch=() ssh=() remotes=() repo=() source=()
+declare -A format_hook=() tidy_hook=()
 key=_default
 while [ $# -gt 0 ]; do
     case $1 in
+        -h | --help) usage ;;
         --ssh) ssh[$key]=1; shift; continue ;;
-        --pkg | --fork | --branch | --remote | --repo | --source) [ $# -ge 2 ] || usage ;;
-        *) usage ;;
+        --upstream-only) upstream_only[$key]=1; shift; continue ;;
+        --format-hook) format_hook[$key]=1; shift; continue ;;
+        --tidy-hook) tidy_hook[$key]=1; shift; continue ;;
+        --pkg | --fork | --branch | --remote | --repo | --source) [ $# -ge 2 ] || usage 1 >&2 ;;
+        *) usage 1 >&2 ;;
     esac
     case $1 in
         --pkg)
@@ -59,7 +98,7 @@ while [ $# -gt 0 ]; do
         --remote) remotes[$key]+=" $2" ;;
         --repo) repo[$key]=$2 ;;
         --source)
-            [ "$key" != _default ] || usage
+            [ "$key" != _default ] || usage 1 >&2
             source[$key]=$(realpath "$2")
             ;;
     esac
@@ -75,15 +114,30 @@ setting() {
 
 for pkg in "${pkgs[@]}"; do
     if [ -n "${source[$pkg]:-}" ] &&
-        [ -n "${fork[$pkg]:-}${branch[$pkg]:-}${ssh[$pkg]:-}${remotes[$pkg]:-}${repo[$pkg]:-}" ]; then
-        usage
+        [ -n "${fork[$pkg]:-}${upstream_only[$pkg]:-}${branch[$pkg]:-}${ssh[$pkg]:-}${remotes[$pkg]:-}${repo[$pkg]:-}${format_hook[$pkg]:-}${tidy_hook[$pkg]:-}" ]; then
+        usage 1 >&2
+    fi
+    if [ -n "${fork[$pkg]:-}" ] && [ -n "${upstream_only[$pkg]:-}" ]; then
+        usage 1 >&2
     fi
 done
+if [ -n "${fork[_default]:-}" ] && [ -n "${upstream_only[_default]:-}" ]; then
+    usage 1 >&2
+fi
 
 if [ -e "$area" ]; then
     echo "c4hinit: $area already exists" >&2
     exit 1
 fi
+
+# Settings from git config
+config_user=
+for config_key in user.github github.user c4h.githubUser; do
+    config_user=$(git config --get "$config_key" || true)
+    [ -z "$config_user" ] || break
+done
+config_format_hook=$(git config --type=bool --get c4h.formatHook || true)
+config_tidy_hook=$(git config --type=bool --get c4h.tidyHook || true)
 
 # With a bootstrap store in the user cache (see c4hlib.sh), clingo is installed
 # there on first use. Doing that outside of the area avoids a stray "$env"
@@ -115,13 +169,23 @@ github_url() {
     fi
 }
 
+# Prints the GitHub repository (owner/name) of fork $1 (<user> or
+# <user>/<repo>) of the repository named $2.
+fork_repository() {
+    if [[ $1 == */* ]]; then
+        echo "$1"
+    else
+        echo "$1/$2"
+    fi
+}
+
 # Clones package $1 into directory $2.
 clone() {
-    local pkg=$1 dir=$2 own fork_owner origin_url official remote ref
+    local pkg=$1 dir=$2 own name fork_repo='' origin_url official remote ref
     own=${url[$pkg]#https://github.com/}
     own=${own%.git}
+    name=${own#*/}
     official=$(github_url "$own" "$pkg")
-    fork_owner=$(setting fork "$pkg")
     if [ -n "$(setting repo "$pkg")" ]; then
         origin_url=$(setting repo "$pkg")
         git clone -q "$origin_url" "$dir"
@@ -129,15 +193,33 @@ clone() {
             git -C "$dir" remote add upstream "$official"
             git -C "$dir" fetch -q upstream
         fi
-    elif [ -n "$fork_owner" ]; then
-        git clone -q --origin upstream "$official" "$dir"
-        git -C "$dir" remote add origin "$(github_url "$fork_owner/${own#*/}" "$pkg")"
-        git -C "$dir" fetch -q origin
     else
-        git clone -q "$official" "$dir"
+        # the fork: given for the package or for all, unless disabled, else the
+        # one of the user from git config, if it exists
+        if [ -n "${fork[$pkg]:-}" ]; then
+            fork_repo=$(fork_repository "${fork[$pkg]}" "$name")
+        elif [ -z "${upstream_only[$pkg]:-}${upstream_only[_default]:-}" ]; then
+            if [ -n "${fork[_default]:-}" ]; then
+                fork_repo=$(fork_repository "${fork[_default]}" "$name")
+            elif [ -n "$config_user" ]; then
+                fork_repo=$config_user/$name
+                if ! GIT_TERMINAL_PROMPT=0 git ls-remote -q "$(github_url "$fork_repo" "$pkg")" > /dev/null 2>&1; then
+                    echo "c4hinit: no fork $fork_repo of $own found; using $own alone" \
+                        "(--fork <user>/<repo> for a fork with another name)" >&2
+                    fork_repo=
+                fi
+            fi
+        fi
+        if [ -n "$fork_repo" ]; then
+            git clone -q --origin upstream "$official" "$dir"
+            git -C "$dir" remote add origin "$(github_url "$fork_repo" "$pkg")"
+            git -C "$dir" fetch -q origin
+        else
+            git clone -q "$official" "$dir"
+        fi
     fi
     for remote in ${remotes[_default]:-} ${remotes[$pkg]:-}; do
-        git -C "$dir" remote add "${remote%%=*}" "$(github_url "${remote#*=}/${own#*/}" "$pkg")"
+        git -C "$dir" remote add "${remote%%=*}" "$(github_url "$(fork_repository "${remote#*=}" "$name")" "$pkg")"
     done
     ref=$(setting branch "$pkg")
     if [ -n "$ref" ]; then
@@ -152,25 +234,64 @@ clone() {
     fi
 }
 
+# Installs the pre-commit hook for package $1 in its clone $2, running the
+# commands $3....
+install_hook() {
+    local pkg=$1 dir=$2
+    shift 2
+    cat > "$dir/.git/hooks/pre-commit" <<EOF
+#!/bin/bash
+# Installed by c4hinit: runs $* on the files of $pkg that differ from the base
+# branch (see c4h-common), applying their fixes. If that changed any file, the
+# commit is stopped, so that the changes can be reviewed and staged.
+# git commit --no-verify skips this hook.
+state() {
+    git diff --binary
+    git ls-files --others --exclude-standard -z | xargs -0 -r sha1sum
+}
+before=\$(state | sha1sum)
+cd "$area" || exit 1
+for command in $*; do
+    "\$command" -p $pkg || exit 1
+done
+cd - > /dev/null || exit 1
+if [ "\$(state | sha1sum)" != "\$before" ]; then
+    echo "pre-commit: $* changed files; review and stage the changes, then commit again" >&2
+    exit 1
+fi
+EOF
+    chmod +x "$dir/.git/hooks/pre-commit"
+}
+
 declare -A dir=()
 for pkg in "${pkgs[@]}"; do
     if [ -n "${source[$pkg]:-}" ]; then
         dir[$pkg]=${source[$pkg]}
-    else
-        if [ -z "${url[$pkg]}" ] && [ -z "$(setting repo "$pkg")" ]; then
-            echo "c4hinit: the recipe of $pkg has no git URL; use --repo or --source" >&2
-            exit 1
-        fi
-        repo_name=$(setting repo "$pkg")
-        repo_name=${repo_name:-${url[$pkg]}}
-        repo_name=${repo_name##*/}
-        dir[$pkg]=$area/${repo_name%.git}
-        clone "$pkg" "${dir[$pkg]}"
-        # git blame skips the listed commits (e.g. mass reformatting), as GitHub
-        # does. It fails if the configured file does not exist.
-        if [ -e "${dir[$pkg]}/.git-blame-ignore-revs" ]; then
-            git -C "${dir[$pkg]}" config blame.ignoreRevsFile .git-blame-ignore-revs
-        fi
+        continue
+    fi
+    if [ -z "${url[$pkg]}" ] && [ -z "$(setting repo "$pkg")" ]; then
+        echo "c4hinit: the recipe of $pkg has no git URL; use --repo or --source" >&2
+        exit 1
+    fi
+    repo_name=$(setting repo "$pkg")
+    repo_name=${repo_name:-${url[$pkg]}}
+    repo_name=${repo_name##*/}
+    dir[$pkg]=$area/${repo_name%.git}
+    clone "$pkg" "${dir[$pkg]}"
+    # git blame skips the listed commits (e.g. mass reformatting), as GitHub
+    # does. It fails if the configured file does not exist.
+    if [ -e "${dir[$pkg]}/.git-blame-ignore-revs" ]; then
+        git -C "${dir[$pkg]}" config blame.ignoreRevsFile .git-blame-ignore-revs
+    fi
+    hooks=()
+    if [ -n "$(setting format_hook "$pkg")" ] || [ "$config_format_hook" = true ]; then
+        hooks+=(c4hformat)
+    fi
+    if [ -n "$(setting tidy_hook "$pkg")" ] || [ "$config_tidy_hook" = true ]; then
+        hooks+=(c4htidy)
+    fi
+    if [ ${#hooks[@]} -gt 0 ]; then
+        install_hook "$pkg" "${dir[$pkg]}" "${hooks[@]}"
     fi
 done
 
@@ -200,17 +321,13 @@ EOF
 for section in config upstreams develop; do
     c4h_spack -e "$area" config add -f "$area/.spack/$section.yaml"
 done
-# Applies the develop entries to the concrete specs, which is much faster than
-# re-concretizing the environment (see apply_develop.py).
-develop_args=()
-for pkg in "${pkgs[@]}"; do
-    develop_args+=("$pkg=${dir[$pkg]}")
-done
-c4h_spack -e "$area" python "$lib/apply_develop.py" "${develop_args[@]}" > /dev/null
 
 for pkg in "${pkgs[@]}"; do
     printf '%s\t%s\n' "$pkg" "${dir[$pkg]}"
 done > "$area/.c4harea"
+# The develop entries are applied to the concrete specs directly, which is much
+# faster than re-concretizing the environment (see apply_area.py).
+c4h_apply_area "$area"
 
 echo "Development area $area created for: ${pkgs[*]}"
-echo "Next: cd $area; c4hbuild; c4henv; c4htest"
+echo "Next: cd $area; c4henv; c4hbuild; c4htest"

@@ -4,6 +4,7 @@
 SPACK_ROOT=${SPACK_ROOT:-/opt/spack}
 # shellcheck disable=SC2034  # used by the commands
 C4H_RELEASE_ENV=code4hep_env
+c4h_lib=$(dirname "${BASH_SOURCE[0]}")
 
 # Spack writes to its bootstrap store whenever it runs clingo (concretization,
 # installation). If the configured store is not writable (e.g. a release on
@@ -59,6 +60,31 @@ c4h_area_packages() {
 # Prints the source directories of the area's developed packages, one per line.
 c4h_area_sources() {
     cut -f2 "$1/.c4harea"
+}
+
+# .c4hbuildtypes lists the packages built with a non-default build type, one per
+# line: <Spack package name> <tab> <build type>
+
+# Derives the concrete specs of area $1 (its spack.lock) from the release's, with
+# the area's developed packages and build types applied (see apply_area.py). On
+# failure, the previous spack.lock is restored.
+c4h_apply_area() {
+    local area=$1 pkg value args=()
+    cp "$area/spack.lock" "$area/.spack/spack.lock.previous"
+    cp "$SPACK_ROOT/var/spack/environments/$C4H_RELEASE_ENV/spack.lock" "$area/spack.lock"
+    chmod u+w "$area/spack.lock"
+    while IFS=$'\t' read -r pkg value; do
+        args+=("develop:$pkg=$value")
+    done < "$area/.c4harea"
+    if [ -e "$area/.c4hbuildtypes" ]; then
+        while IFS=$'\t' read -r pkg value; do
+            args+=("build_type:$pkg=$value")
+        done < "$area/.c4hbuildtypes"
+    fi
+    if ! c4h_spack -e "$area" python "$c4h_lib/apply_area.py" "${args[@]}" > /dev/null; then
+        mv "$area/.spack/spack.lock.previous" "$area/spack.lock"
+        return 1
+    fi
 }
 
 # Prints the source directory of developed package $2 of area $1; fails if the

@@ -34,7 +34,7 @@ Sourcing the clone's `c4hset` script after the installed one (e.g. in
 ## Developing
 
 ```bash
-c4hinit myarea --fork myuser
+c4hinit myarea          # Code4hep, from your fork (see "Settings" below)
 cd myarea
 c4henv
 c4hbuild -j 8
@@ -50,7 +50,18 @@ c4htidy
 
 After `c4henv`, `c4hbuild`, `c4htest`, `c4hformat` and `c4htidy` work from any
 directory: they use the area containing the current directory, or else the one
-set up by `c4henv`.
+set up by `c4henv`. All commands describe their options with `--help`.
+
+### Settings
+
+`c4hinit` reads these settings from git config, e.g.
+`git config --global c4h.formatHook true`:
+
+| Setting | Meaning |
+|---|---|
+| `user.github`, `github.user` or `c4h.githubUser` (the first one set) | your GitHub user: packages are cloned from your forks by default (see `--fork`) |
+| `c4h.formatHook` | `true`: install a git pre-commit hook running `c4hformat` (see `--format-hook`) |
+| `c4h.tidyHook` | `true`: install a git pre-commit hook running `c4htidy` (see `--tidy-hook`) |
 
 ### c4hinit
 
@@ -66,48 +77,71 @@ developed packages and the packages depending on them are built in the area.
 The area is not built by `c4hinit`; use `c4hbuild`.
 
 Instead of re-concretizing the environment, `c4hinit` applies the develop
-entries to the concrete specs directly (`lib/apply_develop.py`), which gives the
+entries to the concrete specs directly (`lib/apply_area.py`), which gives the
 same result in about a second. Spack does this by itself from version 1.1 on.
 
-Packages are Spack package names (case-insensitive). Without `--pkg`, the area
-develops `code4hep`. Each package is cloned from the git
-repository of its Spack recipe into `<area>/<repository name>`. If the checkout
-contains a `.git-blame-ignore-revs` file, `git blame` is configured to skip the
-commits listed there (e.g. mass reformatting), as GitHub does. Options after a
-`--pkg` apply to that package; options before the first `--pkg` apply to all
-packages:
+The packages to develop are given with `--pkg <package>`, a Spack package name
+(case-insensitive), repeated for several packages, e.g.
+`--pkg code4hep --pkg stitched`. Without `--pkg`, the area develops `code4hep`.
+Each package is cloned from the git repository of its Spack recipe into
+`<area>/<repository name>`, by default together with your fork (see
+"Settings"); if you have no fork of it, the package's repository is used alone.
+If the checkout contains a `.git-blame-ignore-revs` file, `git blame` is
+configured to skip the commits listed there (e.g. mass reformatting), as GitHub
+does. Options after a `--pkg` apply to that package; options before the first
+`--pkg` apply to all packages:
 
 | Option | Meaning |
 |---|---|
-| `--fork <user>` | clone `<user>`'s fork as `origin`; the package's own repository becomes `upstream` |
+| `--fork <user>[/<repo>]` | clone `<user>`'s fork (named `<repo>`, if it differs from the package's repository) as `origin`; the package's own repository becomes `upstream`. Default: your GitHub user from git config |
+| `--upstream-only` | do not use a fork: clone only the package's own repository |
 | `--branch <ref>` | branch, tag or commit to check out (a branch of the fork, if any, else of `upstream`); default: the default branch |
 | `--ssh` | use SSH (`git@github.com:...`) instead of HTTPS |
-| `--remote <name>=<user>` | also add `<user>`'s fork as remote `<name>` (repeatable) |
+| `--remote <name>=<user>[/<repo>]` | also add `<user>`'s fork as remote `<name>` (repeatable) |
 | `--repo <url>` | clone `<url>` as `origin` instead of a GitHub repository |
-| `--source <path>` | use an existing checkout instead of cloning (after `--pkg` only, without the options above) |
+| `--source <path>` | use an existing checkout instead of cloning (after `--pkg` only, without the other options) |
+| `--format-hook`, `--tidy-hook` | install a git pre-commit hook running `c4hformat` and/or `c4htidy` |
+
+The pre-commit hook (installed with these options or the corresponding settings)
+runs the selected commands on the package's changed files, applying their
+fixes. If that changes any file, the commit is stopped, so that the changes can
+be reviewed and staged before committing again; `git commit --no-verify` skips
+the hook. `c4htidy` needs the area to be built.
 
 Examples:
 
 ```bash
-# Code4hep from its code4hep repository
+# Code4hep, from your fork if you have one
 c4hinit area
-# only Code4hep, from my fork over SSH, on a feature branch; a colleague's fork as remote
-c4hinit area --ssh --pkg code4hep --fork myuser --branch my-feature --remote alice=alice
-# Code4hep from an existing checkout, Stitched from my fork
-c4hinit area --pkg code4hep --source ~/Code4hep --pkg stitched --fork myuser
-# Code4hep and Stitched, both from my forks
-c4hinit area --fork myuser --pkg code4hep --pkg stitched
+# only from the code4hep repository
+c4hinit area --upstream-only
+# over SSH, on a feature branch of your fork; a colleague's fork as remote
+c4hinit area --ssh --branch my-feature --remote alice=alice
+# a fork with a different name
+c4hinit area --fork alice/Code4hep-alice
+# Code4hep from an existing checkout, Stitched from your fork
+c4hinit area --pkg code4hep --source ~/Code4hep --pkg stitched
+# Code4hep and Stitched, both from your forks, with the format hook
+c4hinit area --pkg code4hep --pkg stitched --format-hook
 ```
 
 ### c4hbuild
 
 ```
-c4hbuild [spack install options, e.g. -j N]
+c4hbuild [--debug[=<type>]] [--debug-pkg <package>[=<type>]]... [spack install options, e.g. -j N]
 ```
 
 runs `spack install` in the area. Spack keeps the build trees of developed
 packages, so rebuilds after editing are incremental. `<area>/build/<package>`
 links to each package's build tree.
+
+`--debug` builds the developed packages with debug symbols, `--debug-pkg
+<package>` the given package (repeatable), which need not be developed: e.g.
+`--debug-pkg root` rebuilds ROOT with debug symbols in the area, and with it all
+packages depending on it, which can take long. `<type>` is `RelWithDebInfo`
+(optimized, the default), `Debug` (unoptimized), or `off` to return to the
+release's build type. The build types are kept for later builds. They are set
+through the CMake `build_type` variant, so only CMake packages are supported.
 
 ### c4henv
 
@@ -132,17 +166,22 @@ libraries and plugins are used without installing them.
 environment changes in the shell's syntax, as `cmsenv` does with
 `scram runtime`.
 
-If `Stitched` is being developed locally, then `c4henv` should be called again
-after `c4hbuild`, in order to load the local `stitched_env.sh`.
+If Stitched is being developed locally, `c4henv` should be called again after
+the first `c4hbuild`, in order to load the local `stitched_env.sh`.
 
 ### c4htest
 
 ```
-c4htest [-p <package>]... [ctest options]
+c4htest [-p <package>]... [-s <subpackage>]... [ctest options]
 ```
 
 runs `ctest --output-on-failure` in the build trees of the area's developed
-packages (or only of those given with `-p`), in the area's run-time environment.
+packages, in the area's run-time environment. `-p <package>` restricts this to
+the given developed packages (e.g. `-p stitched`), `-s <subpackage>` to the
+tests of the given subpackages, written as in the source tree (e.g.
+`-s Code4hep/IO`); the tests are selected by their ctest labels, which
+`c4h_add_test` sets to the test's directory without its first component (e.g.
+`IO/test`). Other options are passed on to ctest, e.g. `-R <regex>`.
 
 ### c4hformat and c4htidy
 

@@ -1,15 +1,104 @@
 #!/bin/bash
-# c4hbuild: build and install the developed packages of a development area
-# (spack install). Spack keeps their build trees, so rebuilds are incremental.
-#
-# Works on the area containing $PWD, else on the one set up by c4henv.
-# Usage: c4hbuild [spack install options, e.g. -j N]
+# c4hbuild: build and install the packages of a development area (spack install).
+# Spack keeps the build trees of the developed packages, so rebuilds are
+# incremental.
 set -euo pipefail
 
 lib=$(dirname "$(readlink -f "$0")")/../lib
 . "$lib/c4hlib.sh"
 
+usage() {
+    cat <<'EOF'
+usage: c4hbuild [--debug[=<type>]] [--debug-pkg <package>[=<type>]]...
+                [<spack install options>]
+
+Builds and installs the packages of the development area containing the current
+directory (else of the one set up by c4henv): the developed packages, those
+with a changed build type, and the packages depending on them.
+
+  --debug[=<type>]      build the developed packages with debug symbols; <type>:
+                          RelWithDebInfo  optimized, with debug symbols (default)
+                          Debug           unoptimized (-O0), with debug symbols
+                          off             as in the release again
+  --debug-pkg <package>[=<type>]
+                        the same for <package>, which need not be developed
+                        (e.g. root; repeatable). It and all packages depending
+                        on it are then built in the area, which can take long.
+  <spack install options>
+                        passed on to spack install, e.g. -j 8
+
+Build types are kept for later builds of the area.
+EOF
+    exit "${1:-0}"
+}
+
+# requested build types, by package; debug_type for the developed packages
+declare -A requested=()
+debug_type=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h | --help) usage ;;
+        --debug | --debug=*)
+            debug_type=RelWithDebInfo
+            [ "$1" = --debug ] || debug_type=${1#--debug=}
+            shift
+            ;;
+        --debug-pkg)
+            [ $# -ge 2 ] || usage 1 >&2
+            pkg=${2%%=*}
+            type=RelWithDebInfo
+            [ "$2" = "$pkg" ] || type=${2#*=}
+            requested[${pkg,,}]=$type
+            shift 2
+            ;;
+        *) break ;;
+    esac
+done
+
 area=$(c4h_current_area)
+if [ -n "$debug_type" ]; then
+    while read -r pkg; do
+        requested[$pkg]=${requested[$pkg]:-$debug_type}
+    done < <(c4h_area_packages "$area")
+fi
+for type in "${requested[@]}"; do
+    case $type in
+        RelWithDebInfo | Debug | off) ;;
+        *) usage 1 >&2 ;;
+    esac
+done
+
+if [ ${#requested[@]} -gt 0 ]; then
+    declare -A build_type=()
+    if [ -e "$area/.c4hbuildtypes" ]; then
+        while IFS=$'\t' read -r pkg type; do
+            build_type[$pkg]=$type
+        done < "$area/.c4hbuildtypes"
+    fi
+    old=$(declare -p build_type)
+    for pkg in "${!requested[@]}"; do
+        if [ "${requested[$pkg]}" = off ]; then
+            unset "build_type[$pkg]"
+        else
+            build_type[$pkg]=${requested[$pkg]}
+        fi
+    done
+    if [ "$(declare -p build_type)" != "$old" ]; then
+        [ ! -e "$area/.c4hbuildtypes" ] || cp "$area/.c4hbuildtypes" "$area/.spack/c4hbuildtypes.previous"
+        for pkg in "${!build_type[@]}"; do
+            printf '%s\t%s\n' "$pkg" "${build_type[$pkg]}"
+        done > "$area/.c4hbuildtypes"
+        if ! c4h_apply_area "$area"; then
+            if [ -e "$area/.spack/c4hbuildtypes.previous" ]; then
+                mv "$area/.spack/c4hbuildtypes.previous" "$area/.c4hbuildtypes"
+            else
+                rm "$area/.c4hbuildtypes"
+            fi
+            exit 1
+        fi
+    fi
+fi
+
 c4h_spack -e "$area" install --fail-fast --show-log-on-error "$@"
 
 # <area>/build/<package> links to the CMake build trees (used by c4htest and
