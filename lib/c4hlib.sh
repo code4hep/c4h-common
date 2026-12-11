@@ -9,7 +9,7 @@ C4H_RELEASE_ENV=code4hep_env
 # installation). If the configured store is not writable (e.g. a release on
 # CVMFS), the default store in the user's cache directory is used instead.
 c4h_spack_args=()
-_c4h_bootstrap_root=$(sed -n 's/^ *root: *//p' "$SPACK_ROOT/etc/spack/bootstrap.yaml" 2>/dev/null)
+_c4h_bootstrap_root=$(sed -n 's/^ *root: *//p' "$SPACK_ROOT/etc/spack/bootstrap.yaml" 2> /dev/null || true)
 if [ -n "$_c4h_bootstrap_root" ] && [ ! -w "$_c4h_bootstrap_root" ]; then
     # $user_cache_path is expanded by Spack
     # shellcheck disable=SC2016

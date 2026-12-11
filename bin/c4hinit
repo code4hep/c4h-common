@@ -125,7 +125,7 @@ clone() {
     if [ -n "$(setting repo "$pkg")" ]; then
         origin_url=$(setting repo "$pkg")
         git clone -q "$origin_url" "$dir"
-        if [ "$origin_url" != "$official" ]; then
+        if [ -n "${url[$pkg]}" ] && [ "$origin_url" != "$official" ]; then
             git -C "$dir" remote add upstream "$official"
             git -C "$dir" fetch -q upstream
         fi
